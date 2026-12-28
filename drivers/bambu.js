@@ -50,6 +50,7 @@ class BambuDriver {
     this.mqttTimer = null;
     this.mqttConnId = 0;
     this.isConnecting = false;
+    this.connectingSince = 0;
     this.lastPrintError = 0;
     this.lastHms = [];
     this.rawError = null;
@@ -100,6 +101,7 @@ class BambuDriver {
   cleanupMqttClient() {
     this.mqttConnId += 1;
     this.isConnecting = false;
+    this.connectingSince = 0;
     if (this.mqttClient) {
       const old = this.mqttClient;
       this.mqttClient = null;
@@ -239,6 +241,7 @@ class BambuDriver {
     this.cleanupMqttClient();
     const myId = ++this.mqttConnId;
     this.isConnecting = true;
+    this.connectingSince = Date.now();
 
     const client = mqtt.connect({
       host: ip,
@@ -418,6 +421,10 @@ class BambuDriver {
   }
 
   checkNow() {
+    return this.forceRefresh(false);
+  }
+
+  forceRefresh(force = true) {
     if (this.stopped) {
       return { ok: false };
     }
@@ -436,11 +443,18 @@ class BambuDriver {
           this.status.connectionState = 'connected';
           this.emitStatus();
         }
+        if (!this.camSocket && !this.stopped) {
+          clearTimeout(this.camTimer);
+          this.camTimer = null;
+          this.connectCamera();
+        }
         return { ok: true, alreadyOnline: true };
       }
-      if (this.isConnecting) {
+      const stuckConnecting = this.isConnecting && Date.now() - this.connectingSince > 6000;
+      if (this.isConnecting && !stuckConnecting && !force) {
         return { ok: true, connecting: true };
       }
+      this.cleanupMqttClient();
       this.connectMqtt();
       if (!this.camSocket && !this.stopped) {
         clearTimeout(this.camTimer);

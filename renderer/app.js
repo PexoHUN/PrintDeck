@@ -274,14 +274,18 @@ function syncOverlayWindowSize(allowShrink = true) {
   const visualW = Math.max(gridW, controlsW, currentZone.endsWith('left') ? maxCardRight : 0);
   if (gridW > 0 && gridH > 0) {
     if (!allowShrink) {
-      const neededW = Math.ceil(visualW + 12);
-      const neededH = Math.ceil(visualH + 12);
+      const neededW = Math.max(220, Math.ceil(visualW + 12));
+      const neededH = Math.max(90, Math.ceil(visualH + 12));
       sendOverlayResize(neededW, neededH, true);
       return;
     }
-    const neededW = Math.ceil(visualW + rightMargin);
-    const neededH = Math.ceil(visualH + bottomMargin);
+    const neededW = Math.max(220, Math.ceil(visualW + rightMargin));
+    const neededH = Math.max(90, Math.ceil(visualH + bottomMargin));
     sendOverlayResize(neededW, neededH, false);
+  } else {
+    const minW = Math.max(220, Math.ceil(controlsW + rightMargin * 2));
+    const minH = Math.max(90, Math.ceil(controlsH + 24));
+    sendOverlayResize(minW, minH, false);
   }
 }
 
@@ -383,6 +387,15 @@ function updateCountdownDisplay() {
   }
 }
 
+function isPrinterOnlineStatus(status) {
+  if (!status) return false;
+  if (status.online === true) return true;
+  const rawState = String(status.state || '').toUpperCase();
+  const activeStates = ['RUNNING', 'PRINTING', 'PAUSED', 'IDLE', 'STANDBY', 'COMPLETE', 'FINISHED'];
+  if (status.online !== false && activeStates.includes(rawState)) return true;
+  return false;
+}
+
 function updateCardRefreshButton(id) {
   const card = printerGrid.querySelector(`[data-printer-id="${id}"]`);
   if (!card) return;
@@ -390,10 +403,17 @@ function updateCardRefreshButton(id) {
   if (!overlay) return;
   const placeholder = card.querySelector('.feed-placeholder');
   const status = statuses.get(id);
-  const isOffline = !Boolean(status?.online);
+  const isOnline = isPrinterOnlineStatus(status);
   const camFailed = cameraStreamFailed.has(id);
   const isLoading = refreshingPrinters.has(id);
-  const shouldShow = isOffline || camFailed || isLoading;
+  const img = card.querySelector('img.video-feed');
+  const video = card.querySelector('video.video-feed');
+  const camLive = img
+    ? !img.classList.contains('hidden') && img.complete && img.naturalWidth > 0 && !camFailed
+    : video
+      ? Boolean(placeholder && placeholder.classList.contains('hidden')) && !camFailed
+      : !camFailed;
+  const shouldShow = (!isOnline || !camLive || camFailed || isLoading) && !(isOnline && camLive && !isLoading);
   overlay.classList.toggle('hidden', !shouldShow);
   overlay.classList.toggle(
     'has-placeholder-text',
@@ -566,7 +586,7 @@ function updateCardStatus(id) {
   if (!card) return;
 
   const status = statuses.get(id);
-  const isOnline = Boolean(status?.online);
+  const isOnline = isPrinterOnlineStatus(status);
   const rawState = String(status?.state || '').toUpperCase();
   card.classList.toggle('is-printing', isOnline && (rawState === 'RUNNING' || rawState === 'PRINTING'));
   const dot = card.querySelector('.status-dot');
@@ -950,12 +970,9 @@ function renderPrinters() {
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = 'camera-refresh-btn';
+    refreshBtn.dataset.printerId = printer.id;
     refreshBtn.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span class="camera-refresh-label">Refresh</span>';
-    refreshBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      refreshSinglePrinter(printer);
-    });
     refreshOverlay.appendChild(refreshBtn);
     videoWrap.appendChild(refreshOverlay);
 
@@ -1494,11 +1511,23 @@ window.api.onPrinterStatus((status) => {
   updateCardStatus(status.id);
 });
 
+printerGrid.addEventListener('click', (e) => {
+  const btn = e.target.closest('.camera-refresh-btn');
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const id = btn.dataset.printerId || btn.closest('.printer-card')?.dataset.printerId;
+  const printer = printers.find((p) => p.id === id);
+  if (printer) {
+    refreshSinglePrinter(printer);
+  }
+});
+
 function evaluatePrinterConnections() {
   const now = Date.now();
   for (const printer of printers) {
     const status = statuses.get(printer.id);
-    const isOnline = Boolean(status?.online);
+    const isOnline = isPrinterOnlineStatus(status);
 
     if (isOnline) {
       offlineSinceMap.delete(printer.id);
@@ -1512,23 +1541,6 @@ function evaluatePrinterConnections() {
 
     if (!offlineSinceMap.has(printer.id)) {
       offlineSinceMap.set(printer.id, now);
-    }
-
-    const startupReady = now - appStartTime >= STARTUP_GRACE_MS;
-    const pinGraceReady = now - (pinGraceMap.get(printer.id) || 0) >= STARTUP_GRACE_MS;
-    const offlineDurationReady = now - offlineSinceMap.get(printer.id) >= OFFLINE_UNPIN_MS;
-
-    if (
-      printer.pinned &&
-      startupReady &&
-      pinGraceReady &&
-      offlineDurationReady &&
-      !pendingUnpinIds.has(printer.id)
-    ) {
-      pendingUnpinIds.add(printer.id);
-      window.api.savePrinter({ ...printer, pinned: false }).catch(() => {
-        pendingUnpinIds.delete(printer.id);
-      });
     }
   }
 }

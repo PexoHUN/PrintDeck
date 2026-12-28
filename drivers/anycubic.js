@@ -236,6 +236,20 @@ class AnycubicDriver {
     this.checkReachability();
     return { ok: true };
   }
+
+  forceRefresh() {
+    if (this.stopped) return Promise.resolve({ ok: false });
+    if (!this.timer) {
+      this.timer = setInterval(() => this.checkReachability(), CHECK_INTERVAL_MS);
+    }
+    if (this.activeSocket) {
+      this.activeSocket.removeAllListeners();
+      this.activeSocket.destroy();
+      this.activeSocket = null;
+    }
+    this.checkReachability();
+    return Promise.resolve({ ok: true, online: this.online });
+  }
 }
 
 module.exports = { AnycubicDriver, getStreamUrl };

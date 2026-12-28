@@ -567,8 +567,8 @@ function safeSetBounds(win, next) {
   const b = {
     x: Math.round(next.x),
     y: Math.round(next.y),
-    width: Math.round(next.width),
-    height: Math.round(next.height),
+    width: win === overlayWindow ? Math.max(220, Math.round(next.width)) : Math.round(next.width),
+    height: win === overlayWindow ? Math.max(90, Math.round(next.height)) : Math.round(next.height),
   };
   if (b.width < 100 || b.height < 60) return;
   const cur = win.getBounds();
@@ -724,13 +724,19 @@ function setupIpc() {
     if (overlayWindow && !overlayWindow.isDestroyed() && !isOverlayFastBig && width > 0 && height > 0) {
       const oldBounds = overlayWindow.getBounds();
       const workAreaSize = screen.getDisplayMatching(oldBounds).workAreaSize;
-      const targetWidth = Math.min(
-        growOnly ? Math.max(oldBounds.width, Math.round(width)) : Math.ceil(width),
-        workAreaSize.width
+      const targetWidth = Math.max(
+        220,
+        Math.min(
+          growOnly ? Math.max(oldBounds.width, Math.round(width)) : Math.ceil(width),
+          workAreaSize.width
+        )
       );
-      const targetHeight = Math.min(
-        growOnly ? Math.max(oldBounds.height, Math.round(height)) : Math.ceil(height),
-        workAreaSize.height
+      const targetHeight = Math.max(
+        90,
+        Math.min(
+          growOnly ? Math.max(oldBounds.height, Math.round(height)) : Math.ceil(height),
+          workAreaSize.height
+        )
       );
       if (growOnly && targetWidth === oldBounds.width && targetHeight === oldBounds.height) {
         return;
@@ -808,10 +814,12 @@ function setupIpc() {
       startDriver(printer);
       return { ok: true, online: false };
     }
-    if (driver.isConnecting) {
-      return { ok: true, connecting: true, online: Boolean(statusCache.get(printerId)?.online) };
-    }
-    if (typeof driver.checkNow === 'function') {
+    if (typeof driver.forceRefresh === 'function') {
+      try {
+        await driver.forceRefresh(true);
+      } catch {
+      }
+    } else if (typeof driver.checkNow === 'function') {
       try {
         await driver.checkNow();
       } catch {

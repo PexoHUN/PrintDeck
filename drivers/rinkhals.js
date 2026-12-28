@@ -131,6 +131,8 @@ class RinkhalsDriver {
     this.stopped = false;
     this.timer = null;
     this.polling = false;
+    this.pollSeq = 0;
+    this.consecutiveFailures = 0;
     this.metadataCache = new Map();
     this.rawError = null;
     this.visibleError = null;
@@ -229,13 +231,14 @@ class RinkhalsDriver {
     }
   }
 
-  async poll() {
-    if (this.stopped || this.polling) return;
+  async poll(force = false) {
+    if (this.stopped || (this.polling && !force)) return;
     const ip = String(this.printer.ip || '').trim();
     if (!ip) return;
 
     const port = Number(this.printer.port) || 7125;
     const baseUrl = `http://${ip}:${port}`;
+    const mySeq = ++this.pollSeq;
     this.polling = true;
 
     try {
@@ -243,10 +246,11 @@ class RinkhalsDriver {
       const data = await fetchJson(
         `${baseUrl}/printer/objects/query?webhooks&extruder&heater_bed&print_stats&virtual_sdcard&display_status`
       );
-      if (this.stopped) return;
+      if (this.stopped || mySeq !== this.pollSeq) return;
 
       const s = data && data.result && data.result.status;
       if (s) {
+        this.consecutiveFailures = 0;
         const progress =
           typeof s.display_status?.progress === 'number'
             ? s.display_status.progress
@@ -259,7 +263,7 @@ class RinkhalsDriver {
           typeof s.print_stats?.print_duration === 'number' ? s.print_stats.print_duration : 0;
 
         const estimatedSec = await this.getEstimatedTime(baseUrl, filename);
-        if (this.stopped) return;
+        if (this.stopped || mySeq !== this.pollSeq) return;
 
         let remainingSec = null;
         if (typeof estimatedSec === 'number' && estimatedSec > 0) {
@@ -278,7 +282,7 @@ class RinkhalsDriver {
         }
         this.status.online = true;
         this.status.percent = progress !== null ? Math.round(progress * 100) : null;
-        this.status.state = printState || null;
+        this.status.state = printState || 'standby';
         this.status.filename = filename;
         this.status.layer = typeof info?.current_layer === 'number' ? info.current_layer : null;
         this.status.totalLayers = typeof info?.total_layer === 'number' ? info.total_layer : null;
@@ -302,12 +306,16 @@ class RinkhalsDriver {
         this.emitStatus();
       }
     } catch {
-      if (this.status.online) {
+      if (this.stopped || mySeq !== this.pollSeq) return;
+      this.consecutiveFailures += 1;
+      if (this.status.online && this.consecutiveFailures >= 2) {
         this.status.online = false;
         this.emitStatus();
       }
     } finally {
-      this.polling = false;
+      if (mySeq === this.pollSeq) {
+        this.polling = false;
+      }
     }
   }
 
@@ -336,8 +344,17 @@ class RinkhalsDriver {
     if (this.polling) {
       return { ok: true, busy: true };
     }
-    await this.poll();
+    await this.poll(false);
     return { ok: true };
+  }
+
+  async forceRefresh() {
+    if (this.stopped) return { ok: false };
+    if (!this.timer) {
+      this.timer = setInterval(() => this.poll(), this.pollIntervalMs);
+    }
+    await this.poll(true);
+    return { ok: true, online: this.status.online };
   }
 }
 
