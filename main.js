@@ -179,6 +179,15 @@ function createMainWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.on('did-finish-load', () => syncCachedStatusesTo(mainWindow));
+  const sendVisibility = (visible) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window-visibility', visible);
+    }
+  };
+  mainWindow.on('minimize', () => sendVisibility(false));
+  mainWindow.on('hide', () => sendVisibility(false));
+  mainWindow.on('restore', () => sendVisibility(true));
+  mainWindow.on('show', () => sendVisibility(true));
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -599,6 +608,8 @@ function setupIpc() {
       serial: String(input.serial || '').trim(),
       streamUrl: String(input.streamUrl || '').trim(),
       ewelinkDeviceId: String(input.ewelinkDeviceId || '').trim(),
+      snapshotMode:
+        input.snapshotMode !== undefined ? Boolean(input.snapshotMode) : type === 'rinkhals',
       pinned: Boolean(input.pinned),
     };
 

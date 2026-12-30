@@ -1774,3 +1774,18 @@ body.overlay-mode .main-container:hover .overlay-controls {
     transition-duration: 0.01ms !important;
   }
 }
+
+.field-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.field-checkbox-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}

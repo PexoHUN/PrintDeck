@@ -51,6 +51,7 @@ const fieldPort = document.getElementById('field-port');
 const fieldAccessCode = document.getElementById('field-access-code');
 const fieldSerial = document.getElementById('field-serial');
 const fieldStreamUrl = document.getElementById('field-stream-url');
+const fieldSnapshotMode = document.getElementById('field-snapshot-mode');
 const fieldEwelinkDevice = document.getElementById('field-ewelink-device');
 const bambuFields = document.getElementById('bambu-fields');
 const rinkhalsFields = document.getElementById('rinkhals-fields');
@@ -96,6 +97,9 @@ const flvPlayers = new Map();
 const cameraStreamFailed = new Set();
 const refreshingPrinters = new Set();
 const cameraStreamReloaders = new Map();
+const snapshotTimers = new Map();
+let isWindowVisible = true;
+const SNAPSHOT_INTERVAL_MS = 1800;
 let autoRefreshSeconds = (() => {
   const saved = Number(localStorage.getItem('printdeck_refresh_interval'));
   return Number.isFinite(saved) && saved >= 5 && saved <= 300 ? Math.round(saved) : 30;
@@ -379,6 +383,53 @@ function destroyAllFlvPlayers() {
 function withCacheBust(url) {
   const sep = url.includes('?') ? '&' : '?';
   return `${url}${sep}_t=${Date.now()}`;
+}
+
+function toSnapshotUrl(url) {
+  if (/action=stream/i.test(url)) {
+    return `${url.replace(/action=stream/i, 'action=snapshot')}&t=${Date.now()}`;
+  }
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}action=snapshot&t=${Date.now()}`;
+}
+
+function clearAllSnapshotTimers() {
+  for (const timer of snapshotTimers.values()) {
+    clearTimeout(timer);
+  }
+  snapshotTimers.clear();
+}
+
+function pauseAllCameraStreams() {
+  if (isOverlay) return;
+  clearAllSnapshotTimers();
+  destroyAllFlvPlayers();
+  for (const img of printerGrid.querySelectorAll('img.video-feed')) {
+    if (img.src && !img.src.startsWith('data:')) {
+      img.src = '';
+    }
+  }
+}
+
+function resumeAllCameraStreams() {
+  if (isOverlay) return;
+  for (const reload of cameraStreamReloaders.values()) {
+    if (typeof reload === 'function') {
+      reload();
+    }
+  }
+}
+
+function handleWindowVisibilityChange(visible) {
+  if (isOverlay) return;
+  const next = Boolean(visible);
+  if (next === isWindowVisible) return;
+  isWindowVisible = next;
+  if (!isWindowVisible) {
+    pauseAllCameraStreams();
+  } else {
+    resumeAllCameraStreams();
+  }
 }
 
 function updateCountdownDisplay() {
@@ -678,6 +729,7 @@ function updateOverlayButtonState() {
 }
 
 function renderPrinters() {
+  clearAllSnapshotTimers();
   destroyAllFlvPlayers();
   cameraStreamReloaders.clear();
   printerGrid.innerHTML = '';
@@ -912,8 +964,91 @@ function renderPrinters() {
       const customUrl = printer.streamUrl && printer.streamUrl.trim();
       const primaryUrl = customUrl || `http://${printer.ip}:8080/?action=stream`;
       const fallbackUrl = `http://${printer.ip}/webcam/?action=stream`;
+      const useSnapshot = printer.snapshotMode !== false;
       let triedFallback = false;
+      let fellBackToStream = false;
+      let snapshotFailCount = 0;
+      let snapshotSeq = 0;
+      let activeBaseUrl = primaryUrl;
+
+      const scheduleNextSnapshot = () => {
+        if (!useSnapshot || fellBackToStream) return;
+        clearTimeout(snapshotTimers.get(printer.id));
+        if (!isOverlay && !isWindowVisible) return;
+        const mySeq = snapshotSeq;
+        const timer = setTimeout(() => {
+          snapshotTimers.delete(printer.id);
+          if (mySeq !== snapshotSeq || !img.isConnected || (!isOverlay && !isWindowVisible)) return;
+          loadNextSnapshot(mySeq);
+        }, SNAPSHOT_INTERVAL_MS);
+        snapshotTimers.set(printer.id, timer);
+      };
+
+      const loadNextSnapshot = (mySeq) => {
+        if (mySeq !== snapshotSeq || !img.isConnected || (!isOverlay && !isWindowVisible)) return;
+        const nextUrl = toSnapshotUrl(activeBaseUrl);
+        const loader = new Image();
+        loader.onload = () => {
+          if (mySeq !== snapshotSeq || !img.isConnected || (!isOverlay && !isWindowVisible)) return;
+          snapshotFailCount = 0;
+          img.src = nextUrl;
+          img.classList.remove('hidden');
+          placeholder.classList.add('hidden');
+          cameraStreamFailed.delete(printer.id);
+          updateCardRefreshButton(printer.id);
+          maybeTriggerFastCheck(printer, img, true);
+          if (isOverlay) requestAnimationFrame(() => syncOverlayWindowSize(true));
+          scheduleNextSnapshot();
+        };
+        loader.onerror = () => {
+          if (mySeq !== snapshotSeq || !img.isConnected || (!isOverlay && !isWindowVisible)) return;
+          if (!customUrl && !triedFallback) {
+            triedFallback = true;
+            activeBaseUrl = fallbackUrl;
+            loadNextSnapshot(mySeq);
+            return;
+          }
+          snapshotFailCount += 1;
+          if (snapshotFailCount >= 3 && !fellBackToStream) {
+            fellBackToStream = true;
+            triedFallback = false;
+            activeBaseUrl = primaryUrl;
+            img.src = '';
+            img.src = withCacheBust(activeBaseUrl);
+            return;
+          }
+          img.classList.add('hidden');
+          placeholder.classList.remove('hidden');
+          placeholder.textContent = window.I18N.t('streamUnavailable');
+          cameraStreamFailed.add(printer.id);
+          updateCardRefreshButton(printer.id);
+          scheduleNextSnapshot();
+        };
+        loader.src = nextUrl;
+      };
+
+      const startRinkhalsCamera = (bust = false) => {
+        clearTimeout(snapshotTimers.get(printer.id));
+        snapshotTimers.delete(printer.id);
+        snapshotSeq += 1;
+        triedFallback = false;
+        fellBackToStream = false;
+        snapshotFailCount = 0;
+        activeBaseUrl = primaryUrl;
+        if (!isOverlay && !isWindowVisible) {
+          img.src = '';
+          return;
+        }
+        if (useSnapshot) {
+          loadNextSnapshot(snapshotSeq);
+        } else {
+          img.src = '';
+          img.src = bust ? withCacheBust(activeBaseUrl) : activeBaseUrl;
+        }
+      };
+
       img.addEventListener('load', () => {
+        if (useSnapshot && !fellBackToStream) return;
         img.classList.remove('hidden');
         placeholder.classList.add('hidden');
         cameraStreamFailed.delete(printer.id);
@@ -922,8 +1057,12 @@ function renderPrinters() {
         if (isOverlay) requestAnimationFrame(() => syncOverlayWindowSize(true));
       });
       img.addEventListener('error', () => {
+        if (useSnapshot && !fellBackToStream) return;
+        if (!isOverlay && !isWindowVisible) return;
         if (!customUrl && !triedFallback) {
           triedFallback = true;
+          activeBaseUrl = fallbackUrl;
+          img.src = '';
           img.src = withCacheBust(fallbackUrl);
           return;
         }
@@ -934,11 +1073,10 @@ function renderPrinters() {
         updateCardRefreshButton(printer.id);
       });
       cameraStreamReloaders.set(printer.id, () => {
-        triedFallback = false;
         placeholder.textContent = window.I18N.t('connectingCam');
-        img.src = withCacheBust(primaryUrl);
+        startRinkhalsCamera(true);
       });
-      img.src = primaryUrl;
+      startRinkhalsCamera(false);
       videoWrap.append(img, placeholder);
     } else {
       const video = document.createElement('video');
@@ -1064,6 +1202,9 @@ function openModal(printer = null) {
   fieldAccessCode.value = printer ? printer.accessCode || '' : '';
   fieldSerial.value = printer ? printer.serial || '' : '';
   fieldStreamUrl.value = printer ? printer.streamUrl || '' : '';
+  if (fieldSnapshotMode) {
+    fieldSnapshotMode.checked = printer ? printer.snapshotMode !== false : true;
+  }
   populateEwelinkSelect(printer ? printer.ewelinkDeviceId || '' : '');
   updateTypeFields();
   modalBackdrop.classList.remove('hidden');
@@ -1484,6 +1625,7 @@ printerForm.addEventListener('submit', async (e) => {
     serial: fieldSerial.value,
     streamUrl: fieldStreamUrl.value,
     ewelinkDeviceId: fieldEwelinkDevice ? fieldEwelinkDevice.value : '',
+    snapshotMode: fieldSnapshotMode ? fieldSnapshotMode.checked : true,
     pinned: existing ? existing.pinned : false,
   });
   closeModal();
@@ -1995,6 +2137,12 @@ window.api.onEwelinkState((state) => {
   applySettingsToUI(settings);
   if (!isOverlay) {
     startAutoRefreshTimer();
+    if (typeof window.api.onWindowVisibility === 'function') {
+      window.api.onWindowVisibility(handleWindowVisibilityChange);
+    }
+    document.addEventListener('visibilitychange', () => {
+      handleWindowVisibilityChange(document.visibilityState === 'visible');
+    });
   }
   window.api
     .getEwelinkState()

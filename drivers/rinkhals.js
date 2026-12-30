@@ -1,7 +1,8 @@
 const http = require('http');
 
-const POLL_INTERVAL_MS = 3000;
-const REQUEST_TIMEOUT_MS = 3000;
+const POLL_INTERVAL_MS = 5000;
+const MIN_POLL_INTERVAL_MS = 4500;
+const REQUEST_TIMEOUT_MS = 3500;
 
 function fetchJson(url, timeoutMs = REQUEST_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
@@ -127,7 +128,7 @@ class RinkhalsDriver {
   constructor(printer, { onStatus, pollIntervalMs }) {
     this.printer = printer;
     this.onStatus = onStatus;
-    this.pollIntervalMs = Number(pollIntervalMs) || POLL_INTERVAL_MS;
+    this.pollIntervalMs = Math.max(MIN_POLL_INTERVAL_MS, Number(pollIntervalMs) || POLL_INTERVAL_MS);
     this.stopped = false;
     this.timer = null;
     this.polling = false;

@@ -43,4 +43,5 @@ contextBridge.exposeInMainWorld('api', {
   onOverlayZoneChanged: (cb) => subscribe('overlay:zone-changed', cb),
   onErrorUiState: (cb) => subscribe('error:ui-state', cb),
   onEwelinkState: (cb) => subscribe('ewelink:state', cb),
+  onWindowVisibility: (cb) => subscribe('window-visibility', cb),
 });
